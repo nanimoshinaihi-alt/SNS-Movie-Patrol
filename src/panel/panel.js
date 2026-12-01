@@ -212,6 +212,14 @@ const openResults = () => openPage(RESULTS_URL);
 
 const targetName = (target) => `${getAdapter(target.site).label} ${describeTarget(target)}`;
 
+// 同時巡回のために開いたウィンドウ。巡回の途中で操作画面が閉じられたときも閉じる
+let extraWindowIds = [];
+const closeExtraWindows = () => {
+  for (const id of extraWindowIds) browser.windows.remove(id).catch(() => {});
+  extraWindowIds = [];
+};
+window.addEventListener('pagehide', closeExtraWindows);
+
 const waitTimers = new Map(); // 列(ウィンドウ)ごとの、次の巡回先までの残り秒数の表示を更新するタイマー
 const clearWaitTimers = () => {
   for (const timer of waitTimers.values()) clearInterval(timer);
@@ -234,14 +242,15 @@ async function openLanes(targets, settings, win) {
       lanes.push({ label, windowId: win.id, inPanelWindow: true, targets: laneTargets });
       continue;
     }
-    const opened = await browser.windows.create({
-      url: 'about:blank',
-      left: (win.left ?? 0) + 60 * i,
-      top: (win.top ?? 0) + 60 * i,
-      width: win.width,
-      height: win.height,
-      focused: false,
-    });
+    const size = { url: 'about:blank', width: win.width, height: win.height, focused: false };
+    let opened;
+    try {
+      opened = await browser.windows.create({ ...size, left: (win.left ?? 0) + 60 * i, top: (win.top ?? 0) + 60 * i });
+    } catch {
+      // ずらした位置が画面の外にはみ出して開けない場合は、位置をブラウザに任せる
+      opened = await browser.windows.create(size);
+    }
+    extraWindowIds.push(opened.id);
     lanes.push({ label, windowId: opened.id, inPanelWindow: false, targets: laneTargets });
   }
   return lanes;
@@ -302,7 +311,7 @@ async function start() {
           clearInterval(waitTimers.get(lane));
           const name = targetName(target);
           rowOf.set(target, run.rows.length);
-          run.rows.push({ name, status: 'running', urls: [], message: '' });
+          run.rows.push({ name, status: 'running', urls: [], message: '', order: targets.indexOf(target) });
           laneText.set(lane, `${index + 1} / ${total} : ${name}`);
           showProgress();
           renderRun();
@@ -362,10 +371,13 @@ async function start() {
     $('progress').textContent = `エラーで中断しました: ${e.message || e}`;
   } finally {
     clearWaitTimers();
-    // 同時巡回のために開いたウィンドウを閉じる
-    for (const lane of lanes) {
-      if (!lane.inPanelWindow) await browser.windows.remove(lane.windowId).catch(() => {});
+    closeExtraWindows();
+    // 同時巡回では終わった順に並ぶので、巡回先の一覧の順に並べ直す(全体の一覧も同じ順にする)
+    if (lanes.length > 1) {
+      run.rows = run.rows.sort((a, b) => a.order - b.order);
+      run.urls = [...new Set(run.rows.flatMap((row) => row.urls))];
     }
+    run.rows = run.rows.map(({ order, ...row }) => row);
     await saveLastRun(run);
     setRunning(false);
     await renderTargets();

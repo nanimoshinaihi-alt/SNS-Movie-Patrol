@@ -486,6 +486,12 @@ const numberOr = (id, fallback) => {
   return raw === '' || !Number.isFinite(n) ? fallback : n;
 };
 
+// 「 @アカウント名」を付けるのは動画ファイルの URL だけなので、その設定が入っているときだけ選べる
+const syncStoryFileTag = () => {
+  $('storyFileTag').disabled = !$('storyFileUrl').checked;
+};
+$('storyFileUrl').addEventListener('change', syncStoryFileTag);
+
 async function renderSettings() {
   const s = await getSettings();
   $('waitMinSec').value = s.waitMinSec;
@@ -494,6 +500,7 @@ async function renderSettings() {
   $('maxScrolls').value = s.maxScrolls;
   $('storyFileUrl').checked = !!s.storyFileUrl;
   $('storyFileTag').checked = !!s.storyFileTag;
+  syncStoryFileTag();
   $('parallelSites').checked = !!s.parallelSites;
   $('winLeft').value = s.window.left ?? '';
   $('winTop').value = s.window.top ?? '';

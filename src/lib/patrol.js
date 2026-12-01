@@ -133,7 +133,14 @@ async function openAndExtract(adapter, target, range, windowId, settings, should
     if (info.title) note(`「${info.title.slice(0, 24)}」`);
   };
   browser.tabs.onUpdated.addListener(onUpdated);
-  const tab = await browser.tabs.create({ windowId, url: adapter.buildUrl(target, range), active: true });
+  let tab;
+  try {
+    tab = await browser.tabs.create({ windowId, url: adapter.buildUrl(target, range), active: true });
+  } catch (e) {
+    browser.tabs.onUpdated.removeListener(onUpdated);
+    // 同時巡回のために開いたウィンドウが、巡回の途中で閉じられた場合など
+    throw new Error(`巡回タブを開けませんでした。巡回ウィンドウが閉じられた可能性があります(${e.message || e})`);
+  }
   tabId = tab.id;
   try {
     const result = await extractInTab(adapter, tab.id, target, range, settings, shouldStop, () => note('抽出開始'));

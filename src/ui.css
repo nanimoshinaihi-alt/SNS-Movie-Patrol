@@ -589,3 +589,8 @@ textarea + .row,
 .result textarea {
   margin-top: 4px;
 }
+
+/* 動画ファイルの URL で出さないときは選べないので、項目名ごと薄くする(設定画面) */
+label:has(#storyFileTag:disabled) {
+  opacity: 0.5;
+}
