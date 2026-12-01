@@ -494,6 +494,7 @@ async function renderSettings() {
   $('maxScrolls').value = s.maxScrolls;
   $('storyFileUrl').checked = !!s.storyFileUrl;
   $('storyFileTag').checked = !!s.storyFileTag;
+  $('parallelSites').checked = !!s.parallelSites;
   $('winLeft').value = s.window.left ?? '';
   $('winTop').value = s.window.top ?? '';
   $('winWidth').value = s.window.width;
@@ -510,6 +511,7 @@ $('saveSettings').addEventListener('click', async () => {
     maxScrolls: Math.max(10, numberOr('maxScrolls', s.maxScrolls)),
     storyFileUrl: $('storyFileUrl').checked,
     storyFileTag: $('storyFileTag').checked,
+    parallelSites: $('parallelSites').checked,
     window: {
       left: numberOr('winLeft', null),
       top: numberOr('winTop', null),

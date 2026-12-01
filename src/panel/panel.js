@@ -212,7 +212,40 @@ const openResults = () => openPage(RESULTS_URL);
 
 const targetName = (target) => `${getAdapter(target.site).label} ${describeTarget(target)}`;
 
-let waitTimer = null; // 次の巡回先までの残り秒数の表示を更新するタイマー
+const waitTimers = new Map(); // 列(ウィンドウ)ごとの、次の巡回先までの残り秒数の表示を更新するタイマー
+const clearWaitTimers = () => {
+  for (const timer of waitTimers.values()) clearInterval(timer);
+  waitTimers.clear();
+};
+
+// 巡回の列を作る。通常は操作画面のウィンドウで全件を1件ずつ回す1列。
+// 設定「サイトごとに別ウィンドウで同時に巡回する」のときは、サイトごとに1列にして同時に進める。
+// 先頭の列は操作画面のウィンドウを使い、残りの列には少しずつずらした新しいウィンドウを開く
+// (Instagram・TikTok は、タブが表示されていないと読み込みが止まるため、列ごとに別ウィンドウにする。
+//  どのウィンドウも一部が画面に見えていれば、それぞれの巡回タブが「表示中」として扱われる)。
+async function openLanes(targets, settings, win) {
+  if (!settings.parallelSites) return [{ label: '', windowId: win.id, inPanelWindow: true, targets }];
+  const sites = [...new Set(targets.map((t) => t.site))];
+  const lanes = [];
+  for (const [i, site] of sites.entries()) {
+    const laneTargets = targets.filter((t) => t.site === site);
+    const label = getAdapter(site).label;
+    if (i === 0) {
+      lanes.push({ label, windowId: win.id, inPanelWindow: true, targets: laneTargets });
+      continue;
+    }
+    const opened = await browser.windows.create({
+      url: 'about:blank',
+      left: (win.left ?? 0) + 60 * i,
+      top: (win.top ?? 0) + 60 * i,
+      width: win.width,
+      height: win.height,
+      focused: false,
+    });
+    lanes.push({ label, windowId: opened.id, inPanelWindow: false, targets: laneTargets });
+  }
+  return lanes;
+}
 
 async function start() {
   const checkedIds = new Set(
@@ -241,60 +274,85 @@ async function start() {
   setRunning(true);
   renderRun();
 
+  let lanes = [];
   try {
-    await runPatrol({
-      targets,
-      mode,
-      windowId: win.id,
-      settings,
-      shouldStop: () => stopRequested,
-      shouldPause: () => pauseRequested,
-      onStart(index, target) {
-        clearInterval(waitTimer);
-        const name = targetName(target);
-        run.rows.push({ name, status: 'running', urls: [], message: '' });
-        currentProgress = `${index + 1} / ${targets.length} : ${name}`;
-        $('progress').textContent = currentProgress;
-        renderRun();
-      },
-      onResult(index, target, result) {
-        // 複数の巡回先で同じ投稿が見つかったら、巡回先ごとの一覧には両方に、全体の一覧には1回だけ載せる
-        for (const url of result.urls) {
-          if (!seen.has(url)) {
-            seen.add(url);
-            run.urls.push(url);
+    lanes = await openLanes(targets, settings, win);
+    // 列ごとの進み具合を「X: 2 / 5 : … / TikTok: …」のように並べて出す(1列のときは列の名前を付けない)
+    const laneText = new Map();
+    const showProgress = () => {
+      if (stopRequested) return; // 停止の案内を上書きしない
+      currentProgress = lanes
+        .filter((lane) => laneText.has(lane))
+        .map((lane) => (lanes.length > 1 ? `${lane.label}: ` : '') + laneText.get(lane))
+        .join(' / ');
+      $('progress').textContent = currentProgress;
+    };
+    const rowOf = new Map(); // 巡回先 → run.rows の位置(列が同時に進むため、巡回先の順番とは対応しない)
+
+    await Promise.all(lanes.map((lane) => {
+      const total = lane.targets.length;
+      return runPatrol({
+        targets: lane.targets,
+        mode,
+        windowId: lane.windowId,
+        settings,
+        shouldStop: () => stopRequested,
+        shouldPause: () => pauseRequested,
+        onStart(index, target) {
+          clearInterval(waitTimers.get(lane));
+          const name = targetName(target);
+          rowOf.set(target, run.rows.length);
+          run.rows.push({ name, status: 'running', urls: [], message: '' });
+          laneText.set(lane, `${index + 1} / ${total} : ${name}`);
+          showProgress();
+          renderRun();
+        },
+        onResult(index, target, result) {
+          // 複数の巡回先で同じ投稿が見つかったら、巡回先ごとの一覧には両方に、全体の一覧には1回だけ載せる
+          for (const url of result.urls) {
+            if (!seen.has(url)) {
+              seen.add(url);
+              run.urls.push(url);
+            }
           }
-        }
-        Object.assign(run.rows[index], {
-          status: result.status,
-          urls: result.urls,
-          message:
-            result.message ||
-            `${formatJst(result.range.sinceMs)} 〜 ${formatJst(result.range.untilMs)}`,
-        });
-        renderRun();
-        saveLastRun(run);
-        // 巡回タブを閉じると隣のタブが前面に来てしまうので、待機中は操作画面に戻す
-        browser.tabs.update(panelTab.id, { active: true }).catch(() => {});
-      },
-      // 待機中も、いま何件目まで終わったかと次の巡回先が分かるように、残り秒数を数えながら出す
-      onWait(seconds, index) {
-        const next = `${index + 2} / ${targets.length} : ${targetName(targets[index + 1])}`;
-        let left = seconds;
-        const show = () => {
-          if (stopRequested) return; // 停止の案内を上書きしない
-          $('progress').textContent = pauseRequested
-            ? `${index + 1} / ${targets.length} 完了 ・ 一時停止中(「再開」で ${next} から続けます)`
-            : `${index + 1} / ${targets.length} 完了 ・ 次は ${next}(あと ${left} 秒)`;
-        };
-        show();
-        clearInterval(waitTimer);
-        waitTimer = setInterval(() => {
-          left = Math.max(0, left - 1);
+          Object.assign(run.rows[rowOf.get(target)], {
+            status: result.status,
+            urls: result.urls,
+            message:
+              result.message ||
+              `${formatJst(result.range.sinceMs)} 〜 ${formatJst(result.range.untilMs)}`,
+          });
+          if (index === total - 1) {
+            laneText.set(lane, `${total} / ${total} 完了`);
+            showProgress();
+          }
+          renderRun();
+          saveLastRun(run);
+          // 巡回タブを閉じると隣のタブが前面に来てしまうので、待機中は操作画面に戻す
+          if (lane.inPanelWindow) browser.tabs.update(panelTab.id, { active: true }).catch(() => {});
+        },
+        // 待機中も、いま何件目まで終わったかと次の巡回先が分かるように、残り秒数を数えながら出す
+        onWait(seconds, index) {
+          const next = `${index + 2} / ${total} : ${targetName(lane.targets[index + 1])}`;
+          let left = seconds;
+          const show = () => {
+            laneText.set(
+              lane,
+              pauseRequested
+                ? `${index + 1} / ${total} 完了 ・ 一時停止中(「再開」で ${next} から続けます)`
+                : `${index + 1} / ${total} 完了 ・ 次は ${next}(あと ${left} 秒)`
+            );
+            showProgress();
+          };
           show();
-        }, 1000);
-      },
-    });
+          clearInterval(waitTimers.get(lane));
+          waitTimers.set(lane, setInterval(() => {
+            left = Math.max(0, left - 1);
+            show();
+          }, 1000));
+        },
+      });
+    }));
     const failed = run.rows.filter((r) => r.status !== 'ok').length;
     $('progress').textContent =
       (stopRequested ? '停止しました' : '完了') +
@@ -303,7 +361,11 @@ async function start() {
   } catch (e) {
     $('progress').textContent = `エラーで中断しました: ${e.message || e}`;
   } finally {
-    clearInterval(waitTimer);
+    clearWaitTimers();
+    // 同時巡回のために開いたウィンドウを閉じる
+    for (const lane of lanes) {
+      if (!lane.inPanelWindow) await browser.windows.remove(lane.windowId).catch(() => {});
+    }
     await saveLastRun(run);
     setRunning(false);
     await renderTargets();

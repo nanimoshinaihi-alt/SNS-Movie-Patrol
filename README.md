@@ -57,6 +57,14 @@ Chrome ウェブストアには公開していないため、手動で読み込�
 
 巡回中は、巡回先を開くたびに巡回ウィンドウのタブが切り替わるため、Chrome の別のウィンドウで文字を入力していると、入力先が巡回ウィンドウに移ることがあります。入力するときは「一時停止」を押してください。巡回中の巡回先が終わったところで止まり、「再開」を押すと次の巡回先から続けます。
 
+### サイトごとに同時に巡回する(設定画面)
+
+設定画面の「サイトごとに別ウィンドウで同時に巡回する」にチェックを入れると、X・Instagram・TikTok をそれぞれ別のウィンドウで同時に巡回します。巡回にかかる時間は、おおよそ巡回先が一番多いサイトの分だけになります。
+
+- 1つ目のサイトは操作画面のウィンドウで、2つ目以降のサイトは少しずつずらして開く新しいウィンドウで巡回します。新しいウィンドウは、巡回が終わると閉じます。
+- サイトの中では、これまでどおり1件ずつ巡回します。それぞれのサイトから見たアクセスの間隔と量は、チェックを入れない場合と変わりません。
+- どのウィンドウも、最小化したり他のウィンドウで完全に隠したりしないでください。一部が見えていれば巡回できます。
+
 ### 実行モード
 
 | モード | 動作 |
@@ -172,6 +180,7 @@ Machine translation gets some labels wrong. Here is what the main ones mean:
 | アクセス間隔 | Wait between targets (random, in seconds) |
 | 初回の遡り | How many hours to look back on a target's first run |
 | スクロール上限 | Maximum number of scrolls per target |
+| サイトごとに別ウィンドウで同時に巡回する | Patrol X, Instagram and TikTok at the same time, each in its own window (targets of the same site are still patrolled one at a time). Keep every window at least partly visible |
 | 一時停止 | Pause after the current target finishes. Use it when you want to type in another Chrome window, since each new target switches tabs in the patrol window |
 
 To install (see "導入方法 (Chrome)" above): download `sns-movie-patrol-chrome-v*.zip` from Releases, unzip it, turn on Developer mode at `chrome://extensions`, and choose "Load unpacked" with the unzipped `sns-movie-patrol` folder. Sign in to X, Instagram and TikTok in the same browser before patrolling.
