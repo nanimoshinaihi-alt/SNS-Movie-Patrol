@@ -386,8 +386,8 @@ $('targets').addEventListener('dragend', async () => {
 });
 
 const FIELD_IDS = ['account', 'hashtags', 'keyword'];
-// サイトごとのチェックの項目(X: 検索に出ないアカウント / Instagram: ストーリー)。1つのサイトに1つまで
-const FLAG_KEYS = ['fromProfile', 'stories'];
+// サイトごとのチェックの項目(Instagram: ストーリー)。1つのサイトに1つまで
+const FLAG_KEYS = ['stories'];
 const flagOf = (adapter) => FLAG_KEYS.find((key) => adapter.fields[key]);
 
 // 選んだサイトで使える指定項目だけを出す
@@ -452,9 +452,6 @@ $('addForm').addEventListener('submit', async (e) => {
   const group = $('group').value;
   if (!input.account && !input.hashtags.length && !input.keyword) {
     return notify('アカウント・ハッシュタグ・検索ワードのどれかを入力してください');
-  }
-  if (input.fromProfile && !input.account) {
-    return notify('シャドウバン対象アカウントは、アカウントの入力が必要です');
   }
   if (input.stories && (input.hashtags.length || input.keyword)) {
     return notify('ストーリーには本文がないため、ハッシュタグ・検索ワードは指定できません');

@@ -10,8 +10,6 @@
 //   id, label                : 種別のIDと表示名
 //   fields                   : 使える指定項目。{ account: { required, placeholder }, hashtags: {...}, keyword: {...} }
 //                              書かなかった項目はそのサイトでは指定できない。
-//                              fromProfile: { label } があれば、「検索に出ないアカウント」のチェックを出す
-//                              (巡回先の fromProfile: true。アカウント指定が必要)。
 //                              stories: { label } があれば、「ストーリーを取得」のチェックを出す
 //                              (巡回先の stories: true。アカウント指定が必要で、ハッシュタグ・検索ワードとは併用しない)。
 //                              チェックの項目は、1つのサイトに1つまで。
@@ -57,7 +55,6 @@ export function describeTarget(target) {
     target.account && `@${target.account}`,
     ...target.hashtags.map((t) => `#${t}`),
     target.keyword && `「${target.keyword}」`,
-    target.fromProfile && '(プロフィールから)',
     target.stories && '(ストーリー)',
   ]
     .filter(Boolean)

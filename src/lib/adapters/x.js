@@ -1,21 +1,17 @@
 // X (x.com) アダプタ。
-// アカウント/ハッシュタグ/検索ワードの組み合わせを検索式にして、「動画付き投稿に絞った検索の最新タブ」を開いて取得する。
+// アカウント指定のある巡回先は、プロフィールのポスト欄を開き、X の通信の応答(content/x-hook.js が控えたもの)から
+// 動画付きのポストを拾う。ハッシュタグ・検索ワードは、ポストの全文を付けて返して拡張側(lib/match.js)が絞り込む。
+// X の検索は短い間隔で繰り返すと人間かどうかの確認を求められやすいため、検索は使わない。
+// 検索除外(いわゆるシャドウバン)されたアカウントでも取得できる。返信に付けた動画はポスト欄に出ないので拾えない。
+//
+// アカウント指定のない巡回先(ハッシュタグ・検索ワードだけ)は、「動画付き投稿に絞った検索の最新タブ」を開いて取得する。
 // 期間は検索演算子 since_time / until_time で絞り、さらに投稿IDから算出した時刻で判定し直す。
-//
-// アカウント指定のある巡回先は、ハッシュタグと検索ワードをXの検索に渡さず、そのアカウントの動画投稿を
-// すべて検索して、ポストの全文(content/x-hook.js が控えたもの)を付けて返し、拡張側(lib/match.js)が絞り込む。
-// 長文ポストの「さらに表示」より後ろにあるハッシュタグは、Xの検索では見つからないため。
-// アカウント指定のない巡回先は全ポストを読むわけにいかないので、従来どおりXの検索に任せる。
-//
-// 「検索に出ないアカウント」(fromProfile)の巡回先は、検索の代わりにプロフィールのポスト欄を開き、
-// 動画付きのポストを拾う。検索除外(いわゆるシャドウバン)されたアカウントでも取得できる。
 
 // X がホストする動画だけに絞る。外部サイトの動画リンクも拾いたい場合は 'filter:videos' にする。
 const VIDEO_FILTER = 'filter:native_video';
 
-// 例: from:account / (#tagA OR #tagB) keyword
+// 例: (#tagA OR #tagB) keyword
 function buildQuery(target) {
-  if (target.account) return `from:${target.account}`; // 絞り込みは拡張側(lib/match.js)で行う
   const parts = [];
   const tags = target.hashtags.map((t) => `#${t}`);
   if (tags.length === 1) parts.push(tags[0]);
@@ -27,10 +23,10 @@ function buildQuery(target) {
 // 巡回タブ内(ページ側のJS環境)で実行される。自己完結していること(外側の変数・関数を参照しない)。
 async function extract(opts) {
   const { sinceMs, maxScrolls, target } = opts;
-  // buildQuery と同じ条件: アカウント指定があれば、ハッシュタグ・検索ワードは拡張側(lib/match.js)が全文に対して判定する
+  // アカウント指定があれば、ハッシュタグ・検索ワードは拡張側(lib/match.js)が全文に対して判定する
   const filterLocally = !!target.account && (target.hashtags.length > 0 || !!target.keyword);
   const store = window.__snsPatrolX;
-  if ((filterLocally || target.fromProfile) && !store) {
+  if (target.account && !store) {
     return { ok: false, fatal: true, items: [], error: '読み取りの準備ができていません。拡張機能を更新してからやり直してください' };
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,19 +37,18 @@ async function extract(opts) {
   const EMPTY = '[data-testid="emptyState"], [data-testid="empty_state_header_text"]';
   const isLoginPage = () => /^\/(i\/flow\/login|login)/.test(location.pathname);
 
-  // 検索に出ないアカウント用: プロフィールの「ポスト」欄を、Xの通信の応答(content/x-hook.js)から読む。
+  // アカウント指定: プロフィールの「ポスト」欄を、Xの通信の応答(content/x-hook.js)から読む。
   // (「動画」欄は検索と同じ仕組みらしく、検索除外されたアカウントでは最近の分しか出ないため使わない)
   // ポスト欄はおおむね新しい順に並ぶ(自分への返信のスレッドは古い順にまとまる)ので、
-  // 1回分の読み込みがまるごと期間の開始より古くなったところで止める。
-  if (target.fromProfile) {
+  // 1回分の読み込みがまるごと期間の開始より古くなったところで止める(固定ポストは判定に含めない)。
+  if (target.account) {
     const timeOf = (id) => Number((BigInt(id) >> 22n) + TWITTER_EPOCH);
     const profileItems = () =>
       [...new Set(store.profileIds)]
         .filter((id) => store.tweets[id] && store.tweets[id].video)
         .map((id) => {
           const item = { key: `x:${id}`, url: `https://x.com/${target.account}/status/${id}`, timeMs: timeOf(id) };
-          const tweet = store.tweets[id];
-          return filterLocally ? { ...item, text: tweet.text, tags: tweet.tags } : item;
+          return filterLocally ? { ...item, text: store.tweets[id].text, tags: store.tweets[id].tags } : item;
         });
     const reachedOlder = () =>
       store.lastProfilePage.length > 0 && store.lastProfilePage.every((id) => timeOf(id) < sinceMs);
@@ -111,8 +106,8 @@ async function extract(opts) {
     return { ok: true, items: profileItems(), truncated: !finished, stopped: !finished && stopped() };
   }
 
+  // アカウント指定のない巡回先: 検索結果の画面から読む
   const items = new Map();
-  const domText = new Map();
   let reachedOlder = false;
 
   const collect = () => {
@@ -126,24 +121,10 @@ async function extract(opts) {
       // 投稿ID(Snowflake)の上位ビットが投稿時刻
       const timeMs = Number((BigInt(id) >> 22n) + TWITTER_EPOCH);
       if (timeMs < sinceMs) reachedOlder = true;
-      // 画面上の本文は、全文を控えられなかったポストの判定用(長文は途中までしか入らない)
-      const body = article.querySelector('[data-testid="tweetText"]');
-      domText.set(id, body ? body.textContent : '');
       items.set(id, { key: `x:${id}`, url: `https://x.com/${user}/status/${id}`, timeMs });
     }
   };
-
-  // 拡張側で絞り込む巡回先では、本文を付けて返す(本文のない投稿は絞り込みの対象外として扱われる)
-  const result = () => {
-    const all = [...items.entries()];
-    if (!filterLocally) return all.map(([, item]) => item);
-    return all.map(([id, item]) => {
-      const tweet = store.tweets[id];
-      return tweet
-        ? { ...item, text: tweet.text, tags: tweet.tags }
-        : { ...item, text: domText.get(id) || '' };
-    });
-  };
+  const result = () => [...items.values()];
 
   // 最初の表示待ち: 投稿が出る / 0件表示が出る / ログイン画面に飛ばされる のいずれか
   const deadline = Date.now() + 30000;
@@ -209,10 +190,6 @@ async function extract(opts) {
     }
   }
 
-  // 全文を1件も控えられていないなら、絞り込みの結果を信用できないので失敗にする
-  if (filterLocally && store.pages === 0 && !stopped()) {
-    return { ok: false, items: [], error: 'ポストの本文を読み取れませんでした' };
-  }
   return { ok: true, items: result(), truncated: !finished, stopped: !finished && stopped() };
 }
 
@@ -225,8 +202,6 @@ export default {
     account: { required: false, placeholder: 'アカウント名(@なし)' },
     hashtags: { required: false, placeholder: '#なし・空白区切り' },
     keyword: { required: false, placeholder: '本文中の語' },
-    // 検索に出ないアカウント(検索除外)用に、プロフィールのポスト欄から取得する。アカウント指定が必要
-    fromProfile: { label: 'シャドウバン対象アカウントの場合はチェック' },
   },
 
   normalizeAccount(raw) {
@@ -238,7 +213,7 @@ export default {
   },
 
   buildUrl(target, { sinceMs, untilMs }) {
-    if (target.fromProfile) return `https://x.com/${target.account}`;
+    if (target.account) return `https://x.com/${target.account}`;
     const q = [
       buildQuery(target),
       VIDEO_FILTER,
