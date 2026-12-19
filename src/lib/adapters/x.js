@@ -33,8 +33,17 @@ async function extract(opts) {
   // 停止ボタンが押されると、拡張側(lib/patrol.js)がこの印を立てる。立ったら、そこまでに取れた分を返して終える
   const stopped = () => window.__snsPatrolStop === true;
   const TWITTER_EPOCH = 1288834974657n;
-  const TWEET = 'article[data-testid="tweet"]';
+  // 画面の作りは 2026-12 に変わった。新しい画面は data-testid を持たず、投稿は role="article" で
+  // data-href に投稿自身のURLを持つ。古い画面に戻った場合にも動くよう、両方を見る。
+  const TWEET = 'article[data-testid="tweet"], [role="article"][data-href*="/status/"]';
   const EMPTY = '[data-testid="emptyState"], [data-testid="empty_state_header_text"]';
+  const isEmpty = () =>
+    !!document.querySelector(EMPTY) ||
+    [...document.querySelectorAll('main h1, main h2, main [role="heading"]')].some((h) =>
+      /検索結果はありません|No results for/.test(h.textContent)
+    );
+  const mainColumn = () =>
+    document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main') || document.body;
   const isLoginPage = () => /^\/(i\/flow\/login|login)/.test(location.pathname);
 
   // アカウント指定: プロフィールの「ポスト」欄を、Xの通信の応答(content/x-hook.js)から読む。
@@ -52,17 +61,29 @@ async function extract(opts) {
         });
     const reachedOlder = () =>
       store.lastProfilePage.length > 0 && store.lastProfilePage.every((id) => timeOf(id) < sinceMs);
+    // 失敗の診断用: ポスト欄の通信が届いた数(ページへの埋め込みも1回と数える)と、読めなかった応答の中身
+    const traffic = () =>
+      `ポスト欄の通信 ${store.responses}回(読めた ${store.profilePages}回)` +
+      (store.lastBad ? ` / 読めなかった応答「${store.lastBad}」` : '');
+    // 読み込みが断られた(回数の上限などでエラーが返った)ら、ポスト欄の終わりや「投稿0件」と取り違えないよう、
+    // 取れた分を返して失敗にする(取れた分は一覧と履歴に残る)
+    const refused = () => ({
+      ok: false,
+      items: profileItems(),
+      error: `ポスト欄の読み込みでエラーが返りました(アクセス制限の可能性)。${traffic()}`,
+    });
 
     // 最初の応答待ち。センシティブな内容の警告が出たら「プロフィールを表示」を押す
     const firstDeadline = Date.now() + 30000;
     while (store.profilePages === 0) {
       if (stopped()) return { ok: true, items: [], truncated: true, stopped: true };
       if (isLoginPage()) return { ok: false, fatal: true, items: [], error: 'Xにログインしていません' };
+      if (store.bad > 0) return refused();
       if (Date.now() > firstDeadline) {
         const empty = document.querySelector(EMPTY);
         if (empty) return { ok: false, fatal: true, items: [], error: `プロフィールを表示できませんでした(${empty.textContent.trim().slice(0, 60)})` };
         // 原因を調べるための手がかり: 開いているページ、画面の文言、押せるボタン
-        const column = document.querySelector('[data-testid="primaryColumn"]') || document.body;
+        const column = mainColumn();
         const buttons = [...column.querySelectorAll('[role="button"], button')]
           .map((b) => b.textContent.trim())
           .filter((t) => t && t.length <= 30)
@@ -71,7 +92,7 @@ async function extract(opts) {
         return {
           ok: false,
           items: [],
-          error: `ポスト欄が表示されませんでした(タイムアウト)。診断: ${location.pathname} / ボタン「${buttons.join('」「')}」 / 画面「${text}」`,
+          error: `ポスト欄が表示されませんでした(タイムアウト)。診断: ${location.pathname} / ${traffic()} / ボタン「${buttons.join('」「')}」 / 画面「${text}」`,
         };
       }
       const show = [...document.querySelectorAll('[role="button"], button')].find((b) =>
@@ -89,6 +110,7 @@ async function extract(opts) {
         break;
       }
       if (stopped()) break;
+      if (store.bad > 0) return refused();
       const before = new Set(store.profileIds).size;
       window.scrollTo(0, document.documentElement.scrollHeight);
       await sleep(1000 + Math.random() * 500);
@@ -103,6 +125,8 @@ async function extract(opts) {
         idle = 0;
       }
     }
+    // 最後の待ちの間にエラーが返って、終わりと判定していた場合
+    if (store.bad > 0 && !reachedOlder() && !stopped()) return refused();
     return { ok: true, items: profileItems(), truncated: !finished, stopped: !finished && stopped() };
   }
 
@@ -110,12 +134,24 @@ async function extract(opts) {
   const items = new Map();
   let reachedOlder = false;
 
+  // 投稿自身のURL。新しい画面は data-href、古い画面は投稿時刻のリンク(広告には無く、引用元はリンクになっていない)
+  const ownLink = (article) => {
+    if (article.hasAttribute('data-href')) return article.getAttribute('data-href');
+    const time = article.querySelector('a[href*="/status/"] time');
+    return time && time.closest('a').getAttribute('href');
+  };
+  // 新しい画面の広告は、「プロモーション」の表示(aria-labelledby の …-promoted)が実際にある
+  const isAd = (article) =>
+    (article.getAttribute('aria-labelledby') || '')
+      .split(' ')
+      .some((id) => id.endsWith('-promoted') && document.getElementById(id));
+
   const collect = () => {
     for (const article of document.querySelectorAll(TWEET)) {
-      // 投稿時刻のリンクがその投稿自身のURL。広告には無く、引用元はリンクになっていないので拾わない。
-      const time = article.querySelector('a[href*="/status/"] time');
-      const link = time && time.closest('a');
-      const m = link && link.getAttribute('href').match(/^\/([^/]+)\/status\/(\d+)/);
+      // 投稿の中に入れ子で表示される引用元と、広告は拾わない
+      if ((article.parentElement && article.parentElement.closest(TWEET)) || isAd(article)) continue;
+      const link = ownLink(article);
+      const m = link && link.match(/^\/([^/]+)\/status\/(\d+)/);
       if (!m) continue;
       const [, user, id] = m;
       // 投稿ID(Snowflake)の上位ビットが投稿時刻
@@ -136,7 +172,7 @@ async function extract(opts) {
       ready = true;
       break;
     }
-    if (document.querySelector(EMPTY)) return { ok: true, items: [] };
+    if (isEmpty()) return { ok: true, items: [] };
     await sleep(500);
   }
   if (!ready) {
@@ -159,7 +195,7 @@ async function extract(opts) {
     await sleep(800 + Math.random() * 400);
     collect();
 
-    const column = document.querySelector('[data-testid="primaryColumn"]') || document.body;
+    const column = mainColumn();
     const retry = [...column.querySelectorAll('button')].find((b) =>
       /^(Retry|再試行|やりなおす)$/.test(b.textContent.trim())
     );
