@@ -96,9 +96,26 @@
   window.__snsPatrolTap('/UserTweets', readProfile);
 
   // 2026-12 からの X は、プロフィールを直接開いたときの最初の1回分(最新の投稿)を通信では読み込まず、
-  // ページ本体に埋め込んだスクリプトで渡す(続きはスクロールすると通信で読み込む)。
-  // 埋め込みは value:"…" という文字列で、中身は UserOriginalsTimeline の応答と同じ JSON。スクリプトは実行後に消される。
+  // ページ本体に埋め込んだスクリプトで渡す(続きはスクロールすると通信で読み込む)。スクリプトは読まれた後に消される。
   // 長いスクリプトは読み込みの途中で拾われて中身が揃っていないことがあるので、ページ本体を読み終えてからまとめて読む。
+  const EMBED_MARK = 'profile_user_originals_timeline';
+
+  // 埋め込みから、UserOriginalsTimeline の応答と同じ JSON の文字列を取り出す。形は2通りある
+  const embeddedResponses = (script) => {
+    const text = script.textContent || '';
+    if (!text.includes(EMBED_MARK)) return [];
+    // 2027-01 からの形: JSON のスクリプトに [{ result: { value: 応答 } }, …] と並ぶ
+    if (script.type === 'application/json') {
+      return JSON.parse(text).map((part) => JSON.stringify(part.result?.value ?? null));
+    }
+    // 2026-12 の形: value:"…" という文字列の中に応答が入る。
+    // 文字列の書き方(\" や \n など)を元に戻す。ページに埋め込むために < などが \x3C の形になっているが、
+    // この形は JSON では使えないので \u003C の形に直してから読む(\\x のような、\ そのものの後の x は直さない)
+    return [...text.matchAll(/value:"((?:[^"\\]|\\.)*)"/g)].filter((m) => m[1].includes(EMBED_MARK)).map((m) =>
+      JSON.parse(`"${m[1].replace(/\\(x([0-9a-fA-F]{2})|.)/g, (all, _, hex) => (hex ? `\\u00${hex}` : all))}"`)
+    );
+  };
+
   const embedded = [];
   const collectScripts = (records) => {
     for (const record of records) {
@@ -112,20 +129,11 @@
     () => {
       collectScripts(observer.takeRecords()); // まだ受け取っていない分も取りこぼさない
       observer.disconnect();
-      for (const node of embedded.splice(0)) {
-        const text = node.textContent || '';
-        if (!text.includes('profile_user_originals_timeline')) continue;
-        for (const m of text.matchAll(/value:"((?:[^"\\]|\\.)*)"/g)) {
-          let json;
-          try {
-            // 文字列の書き方(\" や \n など)を元に戻す。ページに埋め込むために < などが \x3C の形になっているが、
-            // この形は JSON では使えないので \u003C の形に直してから読む(\\x のような、\ そのものの後の x は直さない)
-            const literal = m[1].replace(/\\(x([0-9a-fA-F]{2})|.)/g, (all, _, hex) => (hex ? `\\u00${hex}` : all));
-            json = JSON.parse(`"${literal}"`);
-          } catch {
-            continue;
-          }
-          if (json.includes('profile_user_originals_timeline')) readProfile(json);
+      for (const script of embedded.splice(0)) {
+        try {
+          for (const json of embeddedResponses(script)) if (json.includes(EMBED_MARK)) readProfile(json);
+        } catch {
+          // 形が変わって読めなくても、ページ側の動作は止めない
         }
       }
     },

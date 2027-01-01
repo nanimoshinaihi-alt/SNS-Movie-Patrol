@@ -2,7 +2,8 @@
 // 指定アカウントのプロフィールを開いて下へスクロールし、TikTok 自身が読み込む投稿一覧の応答
 // (content/tiktok-hook.js が控えたもの)から、期間内の動画投稿を本文つきで返す。
 // ハッシュタグ・検索ワードでの絞り込みは拡張側(lib/match.js)で行う。
-// 投稿時刻は動画ID(URL内の数字)の上位32ビットから算出する。
+// 投稿時刻は応答の createTime(公開日時)を使う。動画ID(URL内の数字)からも時刻を計算できるが、
+// それはアップロードした時刻で、予約投稿では公開より何日も前になるため、createTime がないときだけ使う。
 
 // 巡回タブ内(ページ側のJS環境)で実行される。自己完結していること(外側の変数・関数を参照しない)。
 async function extract(opts) {
@@ -76,11 +77,8 @@ async function extract(opts) {
   const processNewPosts = () => {
     for (; nextIndex < store.items.length; nextIndex++) {
       const post = store.items[nextIndex];
-      // 動画IDの上位32ビットが投稿時刻(秒)
-      let timeMs = post.createTime * 1000;
-      try {
-        timeMs = Number(BigInt(post.id) >> 32n) * 1000;
-      } catch {}
+      // 動画IDの上位32ビットはアップロードした時刻(秒)
+      const timeMs = (post.createTime || Number(BigInt(post.id) >> 32n)) * 1000;
       if (timeMs < sinceMs) {
         // 先頭の固定投稿は古くても並ぶので、到達判定には数えない
         if (!post.pinned) olderCount++;
